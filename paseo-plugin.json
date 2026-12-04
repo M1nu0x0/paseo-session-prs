@@ -1,0 +1,9 @@
+{
+  "id": "session-prs",
+  "name": "Session PRs",
+  "description": "Lists the GitHub pull requests and issues each agent session mentions, and can ask the agent to fix failing checks, merge conflicts and review feedback.",
+  "media": ["assets/prs.png", "assets/prs-menu.png", "assets/issues.png", "assets/upkeep-card.png"],
+  "requirements": {
+    "paseo": ">=0.18.2"
+  }
+}
