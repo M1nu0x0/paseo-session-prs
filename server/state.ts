@@ -14,8 +14,9 @@ export interface TrackedPr {
   upkeepSince: number;
   /** Blocker keys already sent, so one problem is sent once. */
   sent: string[];
-  /** Events sent since upkeep was turned on; upkeep turns itself off at the cap. */
+  /** Events sent for the head commit `sendsAt`; upkeep turns itself off at the cap. */
   sends?: number;
+  sendsAt?: string;
   lastFixAt: number | null;
 }
 

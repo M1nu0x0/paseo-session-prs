@@ -7,7 +7,7 @@ const BODY_LIMIT = 1500;
 const LOGIN = /^[A-Za-z0-9-]{1,39}(\[bot\])?$/;
 const SAFE_REF = /^(?![-/])(?!.*\.\.)[A-Za-z0-9._/-]{1,100}$/;
 const NODE_ID = /^[A-Za-z0-9_=-]{1,100}$/;
-/** Events per PR before upkeep gives up on a problem the agent keeps failing to fix. */
+/** Events per head commit before upkeep gives up: a push is progress and starts the count again. */
 export const MAX_SENDS = 10;
 
 /** Checks whose every run in one check suite failed; a rerun in that suite that passed or is running clears the check. */
@@ -70,11 +70,14 @@ export function blockers(pr: GhPr, viewer: string, since: number): Blocker[] {
 }
 
 /** What upkeep does with one PR this poll: turn itself off ("closed", "capped"), or send the blockers not sent yet. */
-export function nextStep(tracked: Pick<TrackedPr, "upkeepSince" | "sent" | "sends">, pr: GhPr, viewer: string): "closed" | "capped" | Blocker[] {
+export function nextStep(tracked: Pick<TrackedPr, "upkeepSince" | "sent" | "sends" | "sendsAt">, pr: GhPr, viewer: string): "closed" | "capped" | Blocker[] {
   if (pr.state !== "OPEN") return "closed";
   const fresh = blockers(pr, viewer, tracked.upkeepSince).filter((b) => !tracked.sent.includes(b.key));
-  return fresh.length && (tracked.sends ?? 0) >= MAX_SENDS ? "capped" : fresh;
+  return fresh.length && sendsFor(tracked, pr.headSha) >= MAX_SENDS ? "capped" : fresh;
 }
+
+/** Events already sent for this head commit; counts from another commit, or from before commits were recorded, do not carry over. */
+export const sendsFor = (tracked: Pick<TrackedPr, "sends" | "sendsAt">, headSha: string) => tracked.sendsAt === headSha ? tracked.sends ?? 0 : 0;
 
 /** People whose review the loop asks for again: trusted humans other than deleted accounts, the signed-in account and the PR's author. */
 export function reviewersOf(pr: GhPr, viewer: string): string[] {
