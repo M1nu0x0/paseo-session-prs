@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand, type PluginHandlerContext, type PluginServerContext } from "@getpaseo/plugin/server";
-import { ciState, failedChecks, fixEvent, MAX_SENDS, nextStep, reviewersOf } from "./server/upkeep";
+import { ciState, failedChecks, fixEvent, MAX_SENDS, nextStep, reviewersOf, sendsFor } from "./server/upkeep";
 import { errorText, fetchIssues, fetchPrs, gh, GH_ENV, signedIn, type GhIssue, type GhPr } from "./server/github";
 import { loadState, newPr, saveState, track, type AgentState, type State } from "./server/state";
 import { addRpc, upkeepRpc, autoMergeRpc, findIssueUrls, findPrUrls, groupOf, issueAddRpc, issueRemoveRpc, listRpc, parseEvent, parseIssueUrl, parsePrUrl, refreshRpc, removeRpc, type IssueView, type PrRef, type PrView } from "./shared/prs";
@@ -168,7 +168,7 @@ export default function contribute(server: PluginServerContext) {
 
   /** Sends each upkeep PR's new blockers to its agent once that agent is idle. */
   async function dispatch(statuses: Map<string, string>) {
-    const due: { agentId: string; url: string; since: number; keys: string[]; prompt: string }[] = [];
+    const due: { agentId: string; url: string; since: number; sha: string; keys: string[]; prompt: string }[] = [];
     let changed = false;
     for (const [agentId, agent] of Object.entries(state.agents)) {
       if (!statuses.has(agentId)) continue;
@@ -180,11 +180,11 @@ export default function contribute(server: PluginServerContext) {
         const fresh = nextStep(tracked, pr, viewer);
         if (typeof fresh === "string") {
           tracked.upkeep = false;
-          if (fresh === "capped") fixErrors.set(tracked.url, `Upkeep turned itself off after ${MAX_SENDS} messages. Check what is left, then turn it on again.`);
+          if (fresh === "capped") fixErrors.set(tracked.url, `Upkeep turned itself off after ${MAX_SENDS} messages without a new commit. Check what is left, then turn it on again.`);
           changed = true;
           continue;
         }
-        if (fresh.length) due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, keys: fresh.map((b) => b.key), prompt: fixEvent(pr, fresh, tracked.loop ? reviewersOf(pr, viewer) : null) });
+        if (fresh.length) due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, keys: fresh.map((b) => b.key), prompt: fixEvent(pr, fresh, tracked.loop ? reviewersOf(pr, viewer) : null) });
       }
     }
     const sentTo = new Set<string>();
@@ -204,7 +204,8 @@ export default function contribute(server: PluginServerContext) {
       // Upkeep was turned off and on during the send; the new setting starts from nothing sent.
       if (tracked.upkeepSince !== item.since) continue;
       tracked.sent.push(...item.keys);
-      tracked.sends = (tracked.sends ?? 0) + 1;
+      tracked.sends = sendsFor(tracked, item.sha) + 1;
+      tracked.sendsAt = item.sha;
       tracked.lastFixAt = Date.now();
       changed = true;
     }

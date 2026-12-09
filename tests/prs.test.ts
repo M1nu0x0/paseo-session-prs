@@ -257,7 +257,7 @@ test("upkeep sends a blocker once, stops at the cap, and stops once the PR is cl
 
   const first = nextStep({ upkeepSince: 0, sent: [], sends: 0 }, subject, "me");
   const again = nextStep({ upkeepSince: 0, sent: ["conflict:abc"], sends: 1 }, subject, "me");
-  const capped = nextStep({ upkeepSince: 0, sent: [], sends: MAX_SENDS }, subject, "me");
+  const capped = nextStep({ upkeepSince: 0, sent: [], sends: MAX_SENDS, sendsAt: "abc" }, subject, "me");
   const closed = nextStep({ upkeepSince: 0, sent: [], sends: 0 }, pr({ state: "CLOSED" }), "me");
 
   assert.deepEqual(first, [{ key: "conflict:abc", kind: "conflict" }]);
@@ -295,9 +295,19 @@ test("the loop does not ask a stranger to review again", () => {
 test("upkeep stays on at the cap while there is nothing new to send", () => {
   const subject = pr({ mergeable: "CONFLICTING" });
 
-  const step = nextStep({ upkeepSince: 0, sent: ["conflict:abc"], sends: MAX_SENDS }, subject, "me");
+  const step = nextStep({ upkeepSince: 0, sent: ["conflict:abc"], sends: MAX_SENDS, sendsAt: "abc" }, subject, "me");
 
   assert.deepEqual(step, []);
+});
+
+test("a push starts the cap's count again, so upkeep goes on after the agent made progress", () => {
+  const subject = pr({ mergeable: "CONFLICTING" });
+
+  const afterPush = nextStep({ upkeepSince: 0, sent: [], sends: MAX_SENDS, sendsAt: "old" }, subject, "me");
+  const fromOldState = nextStep({ upkeepSince: 0, sent: [], sends: MAX_SENDS }, subject, "me");
+
+  assert.deepEqual(afterPush, [{ key: "conflict:abc", kind: "conflict" }]);
+  assert.deepEqual(fromOldState, [{ key: "conflict:abc", kind: "conflict" }]);
 });
 
 test("review threads GitHub could not return are not taken as no feedback", () => {
