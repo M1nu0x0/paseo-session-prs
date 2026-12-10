@@ -114,13 +114,22 @@ export function fixEvent(pr: GhPr, list: Blocker[], reviewers: string[] | null =
   const step = (...lines: string[]) => steps.push(`STEP ${steps.length + 1}. ${lines.join("\n")}`);
 
   step(
-    "Check the checkout. Run:",
-    "git status --porcelain",
-    "If it prints anything, there are uncommitted changes that are not yours. Change nothing, write one line saying so, and stop.",
-    "Then run both:",
+    "Find the checkout. Run both:",
     "git branch --show-current",
     `gh pr view ${number} --repo ${repo} --json headRefName --jq .headRefName`,
-    "If the two outputs are not the same, change nothing, write one line saying the checkout is not on the pull request's branch, and stop.",
+    "If the two outputs are the same, work in this directory.",
+    "If they are not the same, the branch may be checked out in another worktree. Run:",
+    "git worktree list --porcelain",
+    "Find the line `branch refs/heads/NAME`, where NAME is the second output. The `worktree` line just above it is the directory to work in. Do every later step there: run every command in that directory and edit only the files in it.",
+    "If no worktree has that branch, make one. Run:",
+    "git remote -v",
+    `Pick the remote whose URL contains ${repo}. Put its name in place of REMOTE, NAME as above, and a new directory in place of DIR: where this project or your own instructions keep worktrees, or else the first \`worktree\` line of the list with \`-pr-${number}\` added to its end.`,
+    "git fetch REMOTE",
+    'git worktree add "DIR" "NAME"',
+    "Work in DIR. If either command fails, or this directory is not a checkout of that repository, change nothing more, write one line saying why no checkout is on the pull request's branch, and stop.",
+    "Then, in the directory you work in, run:",
+    "git status --porcelain",
+    "If it prints anything, there are uncommitted changes that are not yours. Change nothing, write one line saying so, and stop.",
   );
   if (conflict) step(
     "Merge conflict with the base branch. Run:",

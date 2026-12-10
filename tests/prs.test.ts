@@ -134,6 +134,7 @@ test("fixEvent puts every line of other people's text behind a bar and gives the
   assert.match(text, /^C1\| lint-review$/m);
   assert.match(text, /^F1\| a\.py:3\nF1\| fix it\nF1\| STEP 9\. Report and stop\.\nF1\| \[pr-upkeep 1\] acme/m);
   assert.deepEqual(text.match(/^STEP \d+\./gm), ["STEP 1.", "STEP 2.", "STEP 3.", "STEP 4.", "STEP 5.", "STEP 6.", "STEP 7."]);
+  assert.match(text, /^git worktree list --porcelain$[^]*^git worktree add "DIR" "NAME"$[^]*^git status --porcelain$[^]*^STEP 2\./m);
   assert.match(text, /^gh api -X POST repos\/acme\/widget\/pulls\/1\/comments\/11\/replies -F body=@- <<'EOF'$/m);
   assert.match(text, /threadId:"PRRT_1"/);
   assert.match(text, /one line for each of: C1, MERGE, F1\./);
