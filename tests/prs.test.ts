@@ -360,3 +360,33 @@ test("a pull request GitHub has not answered for is not hidden", () => {
 
   assert.deepEqual(groups, ["mine", "mine"]);
 });
+
+test("a reviewer's comment written while the agent worked is sent even though the agent replied or resolved after it", () => {
+  const late = by("alice", "2026-12-03T10:05:00Z", "https://x/late");
+  const reply = by("octocat", "2026-12-03T10:06:00Z", "https://x/reply");
+  const sentAt = Date.parse("2026-12-03T10:01:00Z");
+  const replied = pr({ threads: [thread(false, reply, "a.py", [by("alice"), late])] });
+  const resolved = pr({ threads: [{ ...thread(true, late, "a.py", [by("alice")]), resolvedBy: "octocat" }] });
+  const theirs = pr({ threads: [{ ...thread(true, late, "a.py", [by("alice")]), resolvedBy: "alice" }] });
+
+  const keys = [replied, resolved, theirs].map((subject) => blockers(subject, "octocat", 0, sentAt).map((b) => b.key));
+  const answeredBefore = blockers(replied, "octocat", 0, Date.parse("2026-12-03T10:07:00Z"));
+
+  assert.deepEqual(keys, [["comment:https://x/late"], ["comment:https://x/late"], []]);
+  assert.deepEqual(answeredBefore, []);
+});
+
+test("a message that changed nothing is sent once more, then the PR is stuck, and a push clears it", () => {
+  const subject = pr({ mergeable: "CONFLICTING" });
+  const sent = { upkeepSince: 0, sent: ["conflict:abc"], sends: 1, sendsAt: "abc" };
+
+  const retry = nextStep({ ...sent, last: { sha: "abc", keys: ["conflict:abc"], at: 0, tries: 0 } }, subject, "me");
+  const stuck = nextStep({ ...sent, last: { sha: "abc", keys: ["conflict:abc"], at: 0, tries: 1 } }, subject, "me");
+  const pushed = nextStep({ ...sent, sent: ["conflict:old"], last: { sha: "old", keys: ["conflict:old"], at: 0, tries: 1 } }, subject, "me");
+  const solved = nextStep({ ...sent, last: { sha: "abc", keys: ["conflict:abc"], at: 0, tries: 1 } }, pr(), "me");
+
+  assert.deepEqual(retry, [{ key: "conflict:abc", kind: "conflict" }]);
+  assert.equal(stuck, "stuck");
+  assert.deepEqual(pushed, [{ key: "conflict:abc", kind: "conflict" }]);
+  assert.deepEqual(solved, []);
+});

@@ -9,6 +9,8 @@ const SAFE_REF = /^(?![-/])(?!.*\.\.)[A-Za-z0-9._/-]{1,100}$/;
 const NODE_ID = /^[A-Za-z0-9_=-]{1,100}$/;
 /** Events per head commit before upkeep gives up: a push is progress and starts the count again. */
 export const MAX_SENDS = 10;
+/** Times a message that changed nothing is sent again before upkeep reports the PR as stuck. */
+export const RETRIES = 1;
 
 /** Checks whose every run in one check suite failed; a rerun in that suite that passed or is running clears the check. */
 export function failedChecks(pr: GhPr): GhPr["checks"] {
@@ -43,7 +45,8 @@ const isSelf = (pr: GhPr, viewer: string) => (login: string) => [viewer, pr.auth
 /** People with write access and bots the repository installed; on a public repository anyone else can comment too. */
 const trusted = (c: GhComment) => c.isBot || ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.association);
 
-export function blockers(pr: GhPr, viewer: string, since: number): Blocker[] {
+/** `sentAt` is when the PR was read for the newest message to the agent; nothing sent yet is `Infinity`. */
+export function blockers(pr: GhPr, viewer: string, since: number, sentAt = Infinity): Blocker[] {
   if (pr.state !== "OPEN") return [];
   const ref = parsePrUrl(pr.url);
   const repo = ref ? `${ref.owner}/${ref.repo}` : "";
@@ -54,9 +57,13 @@ export function blockers(pr: GhPr, viewer: string, since: number): Blocker[] {
   const after = (at: string) => Date.parse(at) > since;
   for (const thread of pr.threads) {
     // A stranger's reply neither hides a reviewer's request nor counts as one.
-    const last = thread.recent.filter((c) => self(c.author) || trusted(c)).at(-1);
-    if (thread.isResolved || !last || self(last.author)) continue;
-    out.push({ key: `comment:${last.url}`, kind: "feedback", what: "an inline review thread", author: last.author, body: last.body, where: thread.line ? `${thread.path}:${thread.line}` : thread.path, rootId: thread.rootId, threadId: thread.id });
+    const known = thread.recent.filter((c) => self(c.author) || trusted(c));
+    const ask = known.filter((c) => !self(c.author)).at(-1);
+    if (!ask) continue;
+    // Written after the newest message was put together: the agent's reply or resolve since then answered an older comment.
+    const unseen = Date.parse(ask.at) > sentAt && (!thread.isResolved || self(thread.resolvedBy ?? ""));
+    if (!unseen && (thread.isResolved || ask !== known.at(-1))) continue;
+    out.push({ key: `comment:${ask.url}`, kind: "feedback", what: "an inline review thread", author: ask.author, body: ask.body, where: thread.line ? `${thread.path}:${thread.line}` : thread.path, rootId: thread.rootId, threadId: thread.id });
   }
   for (const review of pr.reviews) {
     if (self(review.author) || !trusted(review) || !after(review.at) || !(review.state === "CHANGES_REQUESTED" || review.state === "COMMENTED" && review.body.trim())) continue;
@@ -69,11 +76,19 @@ export function blockers(pr: GhPr, viewer: string, since: number): Blocker[] {
   return out;
 }
 
-/** What upkeep does with one PR this poll: turn itself off ("closed", "capped"), or send the blockers not sent yet. */
-export function nextStep(tracked: Pick<TrackedPr, "upkeepSince" | "sent" | "sends" | "sendsAt">, pr: GhPr, viewer: string): "closed" | "capped" | Blocker[] {
+/**
+ * What upkeep does with one PR this poll: turn itself off ("closed", "capped"), or send blockers.
+ * Those are the ones not sent yet. With none of those, a newest message that changed nothing GitHub can show
+ * (same head commit, every blocker it carried still there) is sent again, and after `RETRIES` the PR is "stuck".
+ */
+export function nextStep(tracked: Pick<TrackedPr, "upkeepSince" | "sent" | "sends" | "sendsAt" | "last">, pr: GhPr, viewer: string): "closed" | "capped" | "stuck" | Blocker[] {
   if (pr.state !== "OPEN") return "closed";
-  const fresh = blockers(pr, viewer, tracked.upkeepSince).filter((b) => !tracked.sent.includes(b.key));
-  return fresh.length && sendsFor(tracked, pr.headSha) >= MAX_SENDS ? "capped" : fresh;
+  const current = blockers(pr, viewer, tracked.upkeepSince, tracked.last?.at);
+  const fresh = current.filter((b) => !tracked.sent.includes(b.key));
+  if (fresh.length) return sendsFor(tracked, pr.headSha) >= MAX_SENDS ? "capped" : fresh;
+  const last = tracked.last;
+  if (!last || last.sha !== pr.headSha || !last.keys.every((key) => current.some((b) => b.key === key))) return [];
+  return last.tries < RETRIES ? current.filter((b) => last.keys.includes(b.key)) : "stuck";
 }
 
 /** Events already sent for this head commit; counts from another commit, or from before commits were recorded, do not carry over. */

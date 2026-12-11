@@ -17,6 +17,8 @@ export interface TrackedPr {
   /** Events sent for the head commit `sendsAt`; upkeep turns itself off at the cap. */
   sends?: number;
   sendsAt?: string;
+  /** The newest message: its head commit, the blockers it carried, when the PR was read for it, and how often it was sent again. */
+  last?: { sha: string; keys: string[]; at: number; tries: number };
   lastFixAt: number | null;
 }
 

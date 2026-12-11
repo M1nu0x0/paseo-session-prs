@@ -264,7 +264,10 @@ export default function contribute(client: PluginClientContext) {
           <View style={{ borderTopColor: c.border, borderTopWidth: 1, backgroundColor: c.surface0, paddingVertical: 4 }}>
             {!own && <MenuItem icon="Plus" label={t("track")} onPress={act(() => client.rpc(addRpc, { ...target, workspaceId }))} theme={theme} />}
             {open && own && (pr.upkeep
-              ? <MenuItem icon="CircleOff" label={pr.upkeepLoop ? t("upkeepLoopOff") : t("upkeepOff")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: false }))} theme={theme} />
+              ? <>
+                  <MenuItem icon="RefreshCw" label={t("upkeepRefresh")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true, loop: pr.upkeepLoop }))} theme={theme} />
+                  <MenuItem icon="CircleOff" label={pr.upkeepLoop ? t("upkeepLoopOff") : t("upkeepOff")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: false }))} theme={theme} />
+                </>
               : <>
                   <MenuItem icon="Wrench" label={t("upkeepOn")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true }))} theme={theme} />
                   <MenuItem icon="Repeat" label={t("upkeepLoopOn")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true, loop: true }))} theme={theme} />
