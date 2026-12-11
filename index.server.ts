@@ -18,6 +18,7 @@ const paseoCli = (args: string[]) => execCommand(process.env.PASEO_CLI || (BUNDL
 
 type PaseoApi = PluginHandlerContext["paseo"];
 const NOT_MINE = "This pull request is not yours. Track it first.";
+const STUCK = "Upkeep asked twice and nothing changed on GitHub. Check the session, then refresh Upkeep from the menu.";
 type Cursor = NonNullable<AgentState["cursor"]>;
 
 const within = (promise: Promise<unknown>, ms: number) => Promise.race([promise.then(() => {}, () => {}), new Promise<void>((resolve) => setTimeout(resolve, ms))]);
@@ -48,6 +49,10 @@ export default function contribute(server: PluginServerContext) {
   const issues = new Map<string, GhIssue>();
   const ghErrors = new Map<string, string>();
   const fixErrors = new Map<string, string>();
+  /** PRs whose newest upkeep message was sent again and still changed nothing. */
+  const stuck = new Set<string>();
+  /** When each PR was last read from GitHub. */
+  const readAt = new Map<string, number>();
   let viewer = "";
   /** gh's other signed-in accounts: a PR written under any of them is the user's own. */
   let accounts: string[] | null = null;
@@ -125,7 +130,7 @@ export default function contribute(server: PluginServerContext) {
         lastFixAt: tracked.lastFixAt,
         author: known?.author || null,
         group: groupOf(tracked, known, me()),
-        error: [ghErrors.get(tracked.url), fixErrors.get(tracked.url)].filter(Boolean).join(" · ") || null,
+        error: [ghErrors.get(tracked.url), fixErrors.get(tracked.url), stuck.has(tracked.url) && STUCK].filter(Boolean).join(" · ") || null,
       };
     });
   }
@@ -168,7 +173,7 @@ export default function contribute(server: PluginServerContext) {
 
   /** Sends each upkeep PR's new blockers to its agent once that agent is idle. */
   async function dispatch(statuses: Map<string, string>) {
-    const due: { agentId: string; url: string; since: number; sha: string; keys: string[]; prompt: string }[] = [];
+    const due: { agentId: string; url: string; since: number; sha: string; at: number; asked: number; keys: string[]; prompt: string }[] = [];
     let changed = false;
     for (const [agentId, agent] of Object.entries(state.agents)) {
       if (!statuses.has(agentId)) continue;
@@ -178,15 +183,21 @@ export default function contribute(server: PluginServerContext) {
         // Fetched before upkeep was on: reviews are missing, not absent; the next poll has them.
         if (!pr?.feedback) continue;
         const fresh = nextStep(tracked, pr, viewer);
+        // A turn still running may yet answer; only an idle agent has left the message unanswered.
+        if (fresh === "stuck" && statuses.get(agentId) === "idle") stuck.add(tracked.url);
+        else stuck.delete(tracked.url);
+        if (fresh === "stuck") continue;
         if (typeof fresh === "string") {
           tracked.upkeep = false;
           if (fresh === "capped") fixErrors.set(tracked.url, `Upkeep turned itself off after ${MAX_SENDS} messages without a new commit. Check what is left, then turn it on again.`);
           changed = true;
           continue;
         }
-        if (fresh.length) due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, keys: fresh.map((b) => b.key), prompt: fixEvent(pr, fresh, tracked.loop ? reviewersOf(pr, viewer) : null) });
+        if (fresh.length) due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, at: readAt.get(tracked.url) ?? Date.now(), asked: tracked.lastFixAt ?? 0, keys: fresh.map((b) => b.key), prompt: fixEvent(pr, fresh, tracked.loop ? reviewersOf(pr, viewer) : null) });
       }
     }
+    // The PR asked longest ago goes first, so one PR that keeps getting new blockers cannot hold the others back for good.
+    due.sort((a, b) => a.asked - b.asked);
     const sentTo = new Set<string>();
     for (const item of due) {
       // One prompt per agent per poll: the next PR waits until this fix turn ends.
@@ -203,7 +214,9 @@ export default function contribute(server: PluginServerContext) {
       sentTo.add(item.agentId);
       // Upkeep was turned off and on during the send; the new setting starts from nothing sent.
       if (tracked.upkeepSince !== item.since) continue;
-      tracked.sent.push(...item.keys);
+      const again = item.keys.every((key) => tracked.sent.includes(key));
+      tracked.sent.push(...item.keys.filter((key) => !tracked.sent.includes(key)));
+      tracked.last = { sha: item.sha, keys: item.keys, at: item.at, tries: again ? (tracked.last?.tries ?? 0) + 1 : 0 };
       tracked.sends = sendsFor(tracked, item.sha) + 1;
       tracked.sendsAt = item.sha;
       tracked.lastFixAt = Date.now();
@@ -247,9 +260,11 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     if (prRefs.size) {
+      const asked = Date.now();
       const result = await fetchPrs([...prRefs.values()], (ref) => feedback.has(ref.url));
       viewer = result.viewer ?? viewer;
       apply(result, prs);
+      for (const url of result.found.keys()) readAt.set(url, asked);
     }
     if (issueRefs.size) apply(await fetchIssues([...issueRefs.values()]), issues);
     if (viewer && statuses) await dispatch(statuses);
@@ -327,7 +342,9 @@ export default function contribute(server: PluginServerContext) {
     tracked.upkeep = on;
     tracked.loop = on && loop;
     fixErrors.delete(tracked.url);
-    if (on) { tracked.upkeepSince = Date.now(); tracked.sent = []; tracked.sends = 0; }
+    stuck.delete(tracked.url);
+    // Turning it on while it is on is the menu's refresh: everything still open is sent again.
+    if (on) { tracked.upkeepSince = Date.now(); tracked.sent = []; tracked.sends = 0; delete tracked.last; }
     await save();
     if (on) await within(poll(), left(start));
     return ok;
