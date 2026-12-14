@@ -282,7 +282,8 @@ export default function contribute(server: PluginServerContext) {
     let complete = false;
     let cursor: string | undefined;
     for (let page = 0; page < 20; page++) {
-      const { entries, pageInfo } = await paseo.agents.list({ filter: { includeArchived: true }, page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+      // Paseo lists the session that last did something first; by creation, a working session does not reorder the panel.
+      const { entries, pageInfo } = await paseo.agents.list({ filter: { includeArchived: true }, sort: [{ key: "created_at", direction: "asc" }], page: { limit: 200, ...(cursor ? { cursor } : {}) } });
       for (const entry of entries) known.add(entry.agent.id);
       live.push(...entries.map((entry) => entry.agent).filter((agent) => !agent.archivedAt && agent.workspaceId));
       if (!pageInfo.hasMore || !pageInfo.nextCursor) { complete = true; break; }

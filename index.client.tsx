@@ -4,7 +4,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginTimelineItemProps, PluginWorkspacePanelProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { openExternalUrl, useTabState, useTranslation } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
-import { addRpc, upkeepRpc, autoMergeRpc, issueAddRpc, issueRank, issueRemoveRpc, ISSUE_RANK_LABELS, listRpc, refreshRpc, removeRpc, parseEvent, rank, RANK_LABELS, shortRepo, SORTS, sortIssues, sortPrs, type AgentPrs, type IssueView, type PrView, type SortKey } from "./shared/prs";
+import { addRpc, upkeepRpc, autoMergeRpc, DONE_RANK, ISSUE_DONE_RANK, issueAddRpc, issueRank, issueRemoveRpc, ISSUE_RANK_LABELS, listRpc, refreshRpc, removeRpc, parseEvent, rank, RANK_LABELS, shortRepo, SORTS, sortIssues, sortPrs, type AgentPrs, type IssueView, type PrView, type SortKey } from "./shared/prs";
 import { z } from "zod";
 import { messages } from "./client/messages";
 
@@ -14,6 +14,8 @@ const REFRESH_MS = 10_000;
 
 type Result = { ok: boolean; error: string | null };
 type Call = (promise: Promise<Result>) => Promise<boolean>;
+/** The finished group of a tab: shut until opened, and it stays as left. */
+type Done = { shown: boolean; toggle: () => void };
 
 export default function contribute(client: PluginClientContext) {
   let agents: AgentPrs[] = [];
@@ -72,8 +74,8 @@ export default function contribute(client: PluginClientContext) {
     return (url: string) => void openExternalUrl(url).catch((error: unknown) => toast.show(t("browserFailed", { error: String(error) }), { variant: "error" }));
   }
 
-  function Shell({ theme, tab, children }: { theme: PluginTheme; tab: PluginWorkspacePanelProps["tab"]; children: (sort: SortKey, call: Call) => ReactNode }) {
-    const [view, setView] = useTabState(tab, viewSchema, { sort: "status" as SortKey });
+  function Shell({ theme, tab, children }: { theme: PluginTheme; tab: PluginWorkspacePanelProps["tab"]; children: (sort: SortKey, call: Call, done: Done) => ReactNode }) {
+    const [view, setView] = useTabState(tab, viewSchema, { sort: "status" as SortKey, done: false });
     const call = useCall();
     const { t } = useTranslation(messages);
     const c = theme.colors;
@@ -81,7 +83,7 @@ export default function contribute(client: PluginClientContext) {
       <ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} contentContainerStyle={{ padding: 12, gap: 8 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, borderBottomWidth: 1, borderBottomColor: c.border }}>
           {SORTS.map((key) => (
-            <Pressable key={key} onPress={() => setView({ sort: key })} style={{ height: 28, justifyContent: "center", paddingHorizontal: 4, borderBottomWidth: 2, borderBottomColor: view.sort === key ? c.foreground : "transparent" }}>
+            <Pressable key={key} onPress={() => setView({ ...view, sort: key })} style={{ height: 28, justifyContent: "center", paddingHorizontal: 4, borderBottomWidth: 2, borderBottomColor: view.sort === key ? c.foreground : "transparent" }}>
               <Text style={{ color: view.sort === key ? c.foreground : c.foregroundMuted, fontSize: 12, fontWeight: view.sort === key ? "500" : "400" }}>{t(`sort.${key}`)}</Text>
             </Pressable>
           ))}
@@ -90,7 +92,7 @@ export default function contribute(client: PluginClientContext) {
             <Icon name="RefreshCw" size={14} color={c.foregroundMuted} />
           </Pressable>
         </View>
-        {children(view.sort, call)}
+        {children(view.sort, call, { shown: view.done, toggle: () => setView({ ...view, done: !view.done }) })}
       </ScrollView>
     );
   }
@@ -111,6 +113,16 @@ export default function contribute(client: PluginClientContext) {
       <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, marginTop: first ? 0 : 8 }}>
         {label} <Text style={{ fontFamily: MONO }}>{count}</Text>
       </Text>
+    );
+  }
+
+  function Fold({ label, count, shown, onToggle, theme }: { label: string; count: number; shown: boolean; onToggle: () => void; theme: PluginTheme }) {
+    const c = theme.colors;
+    return (
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: shown }} onPress={onToggle} style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: 8 }}>
+        <Icon name={shown ? "ChevronDown" : "ChevronRight"} size={12} color={c.foregroundMuted} />
+        <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{label} <Text style={{ fontFamily: MONO }}>{count}</Text></Text>
+      </Pressable>
     );
   }
 
@@ -175,13 +187,16 @@ export default function contribute(client: PluginClientContext) {
     const c = theme.colors;
     return (
       <Shell theme={theme} tab={tab}>
-        {(sort, call) => (
+        {(sort, call, done) => (
           <>
             {sessions.length === 0 && <Text style={{ color: c.foregroundMuted, padding: 8 }}>{t("noSessions")}</Text>}
-            {sessions.map((session) => (
+            {sessions.map((session) => {
+              const mine = sortPrs(session.prs.filter((pr) => pr.group === "mine"), sort);
+              const finished = mine.filter((pr) => rank(pr) === DONE_RANK);
+              return (
               <View key={session.agentId} style={{ gap: 8 }}>
-                {sessions.length > 1 && <SessionTitle session={session} count={session.prs.filter((pr) => pr.group === "mine").length} theme={theme} />}
-                {sortPrs(session.prs.filter((pr) => pr.group === "mine"), sort).map((pr, i, list) => (
+                {sessions.length > 1 && <SessionTitle session={session} count={mine.length} theme={theme} />}
+                {mine.filter((pr) => rank(pr) !== DONE_RANK).map((pr, i, list) => (
                   <View key={pr.url} style={{ gap: 8 }}>
                     {sort === "status" && (i === 0 || rank(list[i - 1]!) !== rank(pr)) && <GroupLabel label={RANK_LABELS[rank(pr)]!} count={list.filter((other) => rank(other) === rank(pr)).length} first={i === 0} theme={theme} />}
                     <PrRow pr={pr} all={session.prs} theme={theme} agentId={session.agentId} workspaceId={session.workspaceId} call={call} />
@@ -195,9 +210,12 @@ export default function contribute(client: PluginClientContext) {
                 ))}
                 {session.prs.length === 0 && <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8 }}>{t("noPrs")}</Text>}
                 <AddInput placeholder={t("addPr")} theme={theme} onSubmit={(url) => call(client.rpc(addRpc, { agentId: session.agentId, workspaceId: session.workspaceId, url }))} />
+                {finished.length > 0 && <Fold label={RANK_LABELS[DONE_RANK]} count={finished.length} shown={done.shown} onToggle={done.toggle} theme={theme} />}
+                {done.shown && finished.map((pr) => <PrRow key={pr.url} pr={pr} all={session.prs} theme={theme} agentId={session.agentId} workspaceId={session.workspaceId} call={call} />)}
                 <Mentioned items={session.prs.filter((pr) => pr.group === "mentioned")} all={session.prs} theme={theme} onTrack={(url) => void call(client.rpc(addRpc, { agentId: session.agentId, workspaceId: session.workspaceId, url }))} onDismiss={(url) => void call(client.rpc(removeRpc, { agentId: session.agentId, url }))} />
               </View>
-            ))}
+              );
+            })}
           </>
         )}
       </Shell>
@@ -287,13 +305,16 @@ export default function contribute(client: PluginClientContext) {
     const c = theme.colors;
     return (
       <Shell theme={theme} tab={tab}>
-        {(sort, call) => (
+        {(sort, call, done) => (
           <>
             {sessions.length === 0 && <Text style={{ color: c.foregroundMuted, padding: 8 }}>{t("noSessions")}</Text>}
-            {sessions.map((session) => (
+            {sessions.map((session) => {
+              const mine = sortIssues(session.issues.filter((issue) => issue.group === "mine"), sort);
+              const finished = mine.filter((issue) => issueRank(issue) === ISSUE_DONE_RANK);
+              return (
               <View key={session.agentId} style={{ gap: 8 }}>
-                {sessions.length > 1 && <SessionTitle session={session} count={session.issues.filter((issue) => issue.group === "mine").length} theme={theme} />}
-                {sortIssues(session.issues.filter((issue) => issue.group === "mine"), sort).map((issue, i, list) => (
+                {sessions.length > 1 && <SessionTitle session={session} count={mine.length} theme={theme} />}
+                {mine.filter((issue) => issueRank(issue) !== ISSUE_DONE_RANK).map((issue, i, list) => (
                   <View key={issue.url} style={{ gap: 8 }}>
                     {sort === "status" && (i === 0 || issueRank(list[i - 1]!) !== issueRank(issue)) && <GroupLabel label={ISSUE_RANK_LABELS[issueRank(issue)]!} count={list.filter((other) => issueRank(other) === issueRank(issue)).length} first={i === 0} theme={theme} />}
                     <IssueRow issue={issue} all={session.issues} prs={session.prs} theme={theme} agentId={session.agentId} call={call} />
@@ -301,9 +322,12 @@ export default function contribute(client: PluginClientContext) {
                 ))}
                 {session.issues.length === 0 && <Text style={{ color: c.foregroundMuted, fontSize: 12, padding: 8 }}>{t("noIssues")}</Text>}
                 <AddInput placeholder={t("addIssue")} theme={theme} onSubmit={(url) => call(client.rpc(issueAddRpc, { agentId: session.agentId, workspaceId: session.workspaceId, url }))} />
+                {finished.length > 0 && <Fold label={ISSUE_RANK_LABELS[ISSUE_DONE_RANK]} count={finished.length} shown={done.shown} onToggle={done.toggle} theme={theme} />}
+                {done.shown && finished.map((issue) => <IssueRow key={issue.url} issue={issue} all={session.issues} prs={session.prs} theme={theme} agentId={session.agentId} call={call} />)}
                 <Mentioned items={session.issues.filter((issue) => issue.group === "mentioned")} all={session.issues} theme={theme} onTrack={(url) => void call(client.rpc(issueAddRpc, { agentId: session.agentId, workspaceId: session.workspaceId, url }))} onDismiss={(url) => void call(client.rpc(issueRemoveRpc, { agentId: session.agentId, url }))} />
               </View>
-            ))}
+              );
+            })}
           </>
         )}
       </Shell>
@@ -444,7 +468,7 @@ export default function contribute(client: PluginClientContext) {
   };
 }
 
-const viewSchema = z.object({ sort: z.enum(["status", "updated", "repo"]) });
+const viewSchema = z.object({ sort: z.enum(["status", "updated", "repo"]), done: z.boolean().default(false) });
 const fixPromptSchema = z.object({ text: z.string() });
 
 /** Where a tree branch turns right: the PR row's padding plus half its first line, so it meets the status dot. */
