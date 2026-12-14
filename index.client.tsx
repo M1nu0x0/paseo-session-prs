@@ -237,7 +237,9 @@ export default function contribute(client: PluginClientContext) {
     const reason = [open && pr.failing.length && (pr.failing.length > 2 ? t("checksFailedMore", { names: pr.failing.slice(0, 2).join(", "), more: pr.failing.length - 2 }) : t("checksFailed", { names: pr.failing.join(", ") })), open && pr.conflict && "conflict"].filter(Boolean).join(" · ");
     const done = pr.state === "MERGED" ? t("merged") : pr.state === "CLOSED" ? t("closed") : null;
     const [, prefix, subject] = /^([a-z]+(?:\([^)]*\))?!?:)\s*(.*)$/s.exec(pr.title ?? "") ?? [null, null, pr.title ?? `${pr.repo}#${pr.number}`];
-    const flags = [pr.upkeep && { icon: pr.upkeepLoop ? "Repeat" : "Wrench", label: pr.upkeepLoop ? "Upkeep loop" : "Upkeep" }, pr.autoMerge && { icon: "GitMerge", label: "Auto-merge" }].filter((flag) => !!flag);
+    const elsewhere = !pr.upkeep && open ? pr.upkeepBy : null;
+    const flags = [pr.upkeep && { icon: pr.upkeepLoop ? "Repeat" : "Wrench", label: pr.upkeepLoop ? "Upkeep loop" : "Upkeep" }, elsewhere && { icon: "Wrench", label: t("upkeepElsewhere", { session: elsewhere }) }, pr.autoMerge && { icon: "GitMerge", label: "Auto-merge" }].filter((flag) => !!flag);
+    const stateColor = pr.upkeepState === "stuck" ? c.statusDanger : pr.upkeepState === "waiting" ? c.statusWarning : c.foregroundMuted;
     const meta = { color: c.foregroundMuted, fontSize: 12, fontFamily: MONO, fontVariant: ["tabular-nums" as const] };
     const target = { agentId, url: pr.url };
     const act = (promise: () => Promise<Result>) => () => { setMenu(false); setArming(false); void call(promise()); };
@@ -269,9 +271,11 @@ export default function contribute(client: PluginClientContext) {
                     <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{flag.label}</Text>
                   </View>
                 ))}
+                {pr.upkeep && pr.upkeepState && <Text style={{ color: stateColor, fontSize: 12 }}>{t(`upkeepState.${pr.upkeepState}`)}</Text>}
                 {pr.upkeep && pr.lastFixAt && <Text style={meta}>{t("fixRequested", { time: clock(pr.lastFixAt) })}</Text>}
               </View>
             )}
+            {pr.upkeep && pr.upkeepNote && <Text style={{ color: stateColor, fontSize: 12 }} numberOfLines={2}>{pr.upkeepNote}</Text>}
             {pr.error && <Text style={{ color: c.statusDanger, fontSize: 12 }} numberOfLines={2}>{pr.error}</Text>}
           </View>
           <Pressable accessibilityLabel={t("prMenu")} onPress={() => { setMenu(!menu); setArming(false); }} hitSlop={8} style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center", borderRadius: 4, backgroundColor: menu ? c.surface2 : undefined }}>
@@ -287,8 +291,8 @@ export default function contribute(client: PluginClientContext) {
                   <MenuItem icon="CircleOff" label={pr.upkeepLoop ? t("upkeepLoopOff") : t("upkeepOff")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: false }))} theme={theme} />
                 </>
               : <>
-                  <MenuItem icon="Wrench" label={t("upkeepOn")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true }))} theme={theme} />
-                  <MenuItem icon="Repeat" label={t("upkeepLoopOn")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true, loop: true }))} theme={theme} />
+                  <MenuItem icon="Wrench" label={elsewhere ? t("upkeepMove", { session: elsewhere }) : t("upkeepOn")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true }))} theme={theme} />
+                  <MenuItem icon="Repeat" label={elsewhere ? t("upkeepLoopMove", { session: elsewhere }) : t("upkeepLoopOn")} onPress={act(() => client.rpc(upkeepRpc, { ...target, on: true, loop: true }))} theme={theme} />
                 </>)}
             {open && own && <MenuItem icon="GitMerge" label={pr.autoMerge ? t("autoMergeOff") : arming ? t("autoMergeConfirm") : t("autoMergeOn")} onPress={pr.autoMerge || arming ? merge : () => setArming(true)} theme={theme} />}
             {(open || !own) && <View style={{ height: 1, backgroundColor: c.border, marginVertical: 4 }} />}

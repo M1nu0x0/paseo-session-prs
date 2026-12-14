@@ -16,6 +16,12 @@ export const prViewSchema = z.object({
   failing: z.array(z.string()),
   upkeep: z.boolean(),
   upkeepLoop: z.boolean(),
+  /** Null with upkeep off. Watching: nothing open. Review: nothing open and a review is asked for. Queued: something to send once the session is free. Asked: sent, the agent is on it. Waiting: the agent needs the user. Stuck: the agent left it. */
+  upkeepState: z.enum(["watching", "review", "queued", "asked", "waiting", "stuck"]).nullable(),
+  /** The agent's own words about that state, from its report. */
+  upkeepNote: z.string().nullable(),
+  /** Another session that has upkeep on for this pull request. */
+  upkeepBy: z.string().nullable(),
   autoMerge: z.boolean(),
   lastFixAt: z.number().nullable(),
   author: z.string().nullable(),
@@ -81,14 +87,15 @@ export const parseIssueUrl = (text: string) => single(findIssueUrls(text.trim())
 
 /** How every upkeep message starts. Nothing written by other people is ever on that first line. */
 export const EVENT_MARK = "[pr-upkeep 1] ";
-const EVENT_LINE = /^\[pr-upkeep 1\] ([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8}) @[0-9a-f]{7,40} checks=(\d{1,3}) conflict=(yes|no) feedback=(\d{1,3}) loop=(?:on|off)\n/;
+const EVENT_LINE = /^\[pr-upkeep 1\] ([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8}) @[0-9a-f]{7,40} checks=(\d{1,3}) conflict=(yes|no) feedback=(\d{1,3}) loop=(?:on|off)(?: id=([a-z0-9]{1,12}))?\n/;
 
-export interface UpkeepEvent { pr: string; checks: number; comments: number; conflict: boolean }
+/** `id` tells one message for a PR from the next; messages from before reports were read have none. */
+export interface UpkeepEvent { pr: string; url: string; id: string | null; checks: number; comments: number; conflict: boolean }
 
 /** What the first line of an upkeep message says, or null for any other message. */
 export function parseEvent(raw: string): UpkeepEvent | null {
   const line = EVENT_LINE.exec(raw.trimStart());
-  return line && { pr: `${line[1]}#${line[2]}`, checks: Number(line[3]), comments: Number(line[5]), conflict: line[4] === "yes" };
+  return line && { pr: `${line[1]}#${line[2]}`, url: `https://github.com/${line[1]}/pull/${line[2]}`, id: line[6] ?? null, checks: Number(line[3]), comments: Number(line[5]), conflict: line[4] === "yes" };
 }
 
 export type Group = PrView["group"];
