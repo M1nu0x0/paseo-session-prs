@@ -161,12 +161,12 @@ test("parseEvent reads only the first line", () => {
   assert.equal(other, null);
 });
 
-test("sortPrs by status puts failing first, unreadable before closed, and newest first within a group", () => {
+test("sortPrs by status puts failing first, unreadable before closed, and keeps a group in number order whatever was updated last", () => {
   const prs = [view(1, { state: "MERGED", updatedAt: "2026-12-03" }), view(2, {}), view(3, { ci: "failure" }), view(4, { updatedAt: "2026-12-02" }), view(5, { conflict: true }), view(6, { state: "UNKNOWN" })];
 
   const numbers = sortPrs(prs, "status").map((item) => item.number);
 
-  assert.deepEqual(numbers, [3, 5, 4, 2, 6, 1]);
+  assert.deepEqual(numbers, [5, 3, 4, 2, 6, 1]);
 });
 
 test("the loop asks the human reviewers again, and the plain event does not", () => {

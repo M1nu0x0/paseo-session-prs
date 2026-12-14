@@ -109,8 +109,9 @@ export const SORTS = ["status", "updated", "repo"] as const;
 export type SortKey = (typeof SORTS)[number];
 
 export const RANK_LABELS = ["Blocker", "CI Running", "No Blocker", "Draft", "Unknown", "Merged·Closed"] as const;
+export const DONE_RANK = 5;
 
-/** Status: what needs attention first (failing or conflicting, then running, then green), unreadable, then closed. */
+/** Status: what needs attention first (failing or conflicting, then running, then green), unreadable, then closed. Within one status the order is by repository and number, so a push or a comment moves nothing. */
 export function rank(pr: PrView): number {
   if (pr.state === "MERGED" || pr.state === "CLOSED") return 5;
   if (pr.state === "UNKNOWN") return 4;
@@ -123,15 +124,16 @@ const recent = (a: { updatedAt: string | null }, b: { updatedAt: string | null }
 const byRepo = (a: { repo: string; number: number }, b: { repo: string; number: number }) => a.repo.localeCompare(b.repo) || b.number - a.number;
 
 export function sortPrs(prs: readonly PrView[], key: SortKey): PrView[] {
-  const order = { status: (a: PrView, b: PrView) => rank(a) - rank(b) || recent(a, b), updated: recent, repo: byRepo }[key];
+  const order = { status: (a: PrView, b: PrView) => rank(a) - rank(b) || byRepo(a, b), updated: recent, repo: byRepo }[key];
   return [...prs].sort(order);
 }
 
 export const ISSUE_RANK_LABELS = ["Open", "Unknown", "Closed"] as const;
+export const ISSUE_DONE_RANK = 2;
 export const issueRank = (issue: IssueView) => issue.state === "OPEN" ? 0 : issue.state === "UNKNOWN" ? 1 : 2;
 
 export function sortIssues(issues: readonly IssueView[], key: SortKey): IssueView[] {
-  const order = { status: (a: IssueView, b: IssueView) => issueRank(a) - issueRank(b) || recent(a, b), updated: recent, repo: byRepo }[key];
+  const order = { status: (a: IssueView, b: IssueView) => issueRank(a) - issueRank(b) || byRepo(a, b), updated: recent, repo: byRepo }[key];
   return [...issues].sort(order);
 }
 
