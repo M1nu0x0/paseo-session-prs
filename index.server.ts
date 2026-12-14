@@ -3,9 +3,9 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execCommand, type PluginHandlerContext, type PluginServerContext } from "@getpaseo/plugin/server";
-import { ciState, failedChecks, fixEvent, MAX_SENDS, nextStep, reviewersOf, sendsFor } from "./server/upkeep";
+import { ciState, failedChecks, fixEvent, MAX_SENDS, nextStep, parseReport, reviewersOf, sendsFor, upkeepState } from "./server/upkeep";
 import { errorText, fetchIssues, fetchPrs, gh, GH_ENV, signedIn, type GhIssue, type GhPr } from "./server/github";
-import { loadState, newPr, saveState, track, type AgentState, type State } from "./server/state";
+import { loadState, newPr, saveState, singleUpkeep, track, type AgentState, type State } from "./server/state";
 import { addRpc, upkeepRpc, autoMergeRpc, findIssueUrls, findPrUrls, groupOf, issueAddRpc, issueRemoveRpc, listRpc, parseEvent, parseIssueUrl, parsePrUrl, refreshRpc, removeRpc, type IssueView, type PrRef, type PrView } from "./shared/prs";
 
 const POLL_MS = 60_000;
@@ -18,7 +18,7 @@ const paseoCli = (args: string[]) => execCommand(process.env.PASEO_CLI || (BUNDL
 
 type PaseoApi = PluginHandlerContext["paseo"];
 const NOT_MINE = "This pull request is not yours. Track it first.";
-const STUCK = "Upkeep asked twice and nothing changed on GitHub. Check the session, then refresh Upkeep from the menu.";
+const CAPPED = `Upkeep turned itself off after ${MAX_SENDS} messages without a new commit. Check what is left, then turn it on again.`;
 type Cursor = NonNullable<AgentState["cursor"]>;
 
 const within = (promise: Promise<unknown>, ms: number) => Promise.race([promise.then(() => {}, () => {}), new Promise<void>((resolve) => setTimeout(resolve, ms))]);
@@ -49,8 +49,9 @@ export default function contribute(server: PluginServerContext) {
   const issues = new Map<string, GhIssue>();
   const ghErrors = new Map<string, string>();
   const fixErrors = new Map<string, string>();
-  /** PRs whose newest upkeep message was sent again and still changed nothing. */
-  const stuck = new Set<string>();
+  /** Agents whose turn had ended at the last poll and that were sent nothing since. */
+  const idle = new Set<string>();
+  const titles = new Map<string, string>();
   /** When each PR was last read from GitHub. */
   const readAt = new Map<string, number>();
   let viewer = "";
@@ -80,7 +81,17 @@ export default function contribute(server: PluginServerContext) {
       if (cursor && (result.reset || result.staleCursor)) { cursor = null; continue; }
       for (const entry of result.entries) {
         const item = entry.item as { type?: string; text?: unknown };
-        if (item.type === "user_message" && typeof item.text === "string" && parseEvent(item.text)) continue;
+        if (item.type === "user_message" && typeof item.text === "string") {
+          const event = parseEvent(item.text);
+          if (event?.id) agent.event = { url: event.url, id: event.id };
+          else delete agent.event;
+          if (event) continue;
+        }
+        if (item.type === "assistant_message" && typeof item.text === "string" && agent.event) {
+          const tracked = findPr(agentId, agent.event.url);
+          // Only the newest message's report counts: an older one answered a list the PR has moved on from.
+          if (tracked?.last?.id === agent.event.id) for (const { key, as, note } of parseReport(item.text, tracked.sent)) (tracked.said ??= {})[key] = { as, note, sha: tracked.last.sha };
+        }
         const text = JSON.stringify(entry.item);
         for (const ref of findPrUrls(text)) added = track(agent.prs, newPr(ref.url), false) || added;
         for (const ref of findIssueUrls(text)) added = track(agentIssues, { url: ref.url, removed: false }, false) || added;
@@ -112,9 +123,14 @@ export default function contribute(server: PluginServerContext) {
   function prView(agentId: string): PrView[] {
     return (state.agents[agentId]?.prs ?? []).filter((pr) => !pr.removed).map((tracked) => {
       const known = prs.get(tracked.url) ?? null;
+      const upkeep = tracked.upkeep && known?.feedback && viewer ? upkeepState(tracked, known, viewer, idle.has(agentId)) : null;
+      const other = Object.entries(state.agents).find(([id, agent]) => id !== agentId && agent.prs.some((pr) => pr.upkeep && !pr.removed && same(pr.url, tracked.url)))?.[0];
       return {
         url: tracked.url,
         ...refOf(parsePrUrl(tracked.url)),
+        upkeepState: upkeep?.state ?? null,
+        upkeepNote: upkeep?.note ?? null,
+        upkeepBy: other ? titles.get(other) ?? other.slice(0, 8) : null,
         title: known?.title ?? null,
         state: known?.state ?? "UNKNOWN",
         isDraft: known?.isDraft ?? false,
@@ -130,7 +146,7 @@ export default function contribute(server: PluginServerContext) {
         lastFixAt: tracked.lastFixAt,
         author: known?.author || null,
         group: groupOf(tracked, known, me()),
-        error: [ghErrors.get(tracked.url), fixErrors.get(tracked.url), stuck.has(tracked.url) && STUCK].filter(Boolean).join(" · ") || null,
+        error: [ghErrors.get(tracked.url), fixErrors.get(tracked.url), tracked.capped && CAPPED].filter(Boolean).join(" · ") || null,
       };
     });
   }
@@ -173,8 +189,8 @@ export default function contribute(server: PluginServerContext) {
 
   /** Sends each upkeep PR's new blockers to its agent once that agent is idle. */
   async function dispatch(statuses: Map<string, string>) {
-    const due: { agentId: string; url: string; since: number; sha: string; at: number; asked: number; keys: string[]; prompt: string }[] = [];
-    let changed = false;
+    const due: { agentId: string; url: string; since: number; sha: string; at: number; id: string; asked: number; keys: string[]; prompt: string }[] = [];
+    let changed = singleUpkeep(state, (agentId) => statuses.has(agentId));
     for (const [agentId, agent] of Object.entries(state.agents)) {
       if (!statuses.has(agentId)) continue;
       for (const tracked of agent.prs) {
@@ -182,18 +198,17 @@ export default function contribute(server: PluginServerContext) {
         const pr = prs.get(tracked.url);
         // Fetched before upkeep was on: reviews are missing, not absent; the next poll has them.
         if (!pr?.feedback) continue;
-        const fresh = nextStep(tracked, pr, viewer);
-        // A turn still running may yet answer; only an idle agent has left the message unanswered.
-        if (fresh === "stuck" && statuses.get(agentId) === "idle") stuck.add(tracked.url);
-        else stuck.delete(tracked.url);
-        if (fresh === "stuck") continue;
-        if (typeof fresh === "string") {
+        const open = nextStep(tracked, pr, viewer);
+        if (typeof open === "string") {
           tracked.upkeep = false;
-          if (fresh === "capped") fixErrors.set(tracked.url, `Upkeep turned itself off after ${MAX_SENDS} messages without a new commit. Check what is left, then turn it on again.`);
+          if (open === "capped") tracked.capped = true;
           changed = true;
           continue;
         }
-        if (fresh.length) due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, at: readAt.get(tracked.url) ?? Date.now(), asked: tracked.lastFixAt ?? 0, keys: fresh.map((b) => b.key), prompt: fixEvent(pr, fresh, tracked.loop ? reviewersOf(pr, viewer) : null) });
+        if (!open.length) continue;
+        const at = readAt.get(tracked.url) ?? Date.now();
+        const id = at.toString(36);
+        due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, at, id, asked: tracked.lastFixAt ?? 0, keys: open.map((b) => b.key), prompt: fixEvent(pr, open, { reviewers: tracked.loop ? reviewersOf(pr, viewer) : null, sent: tracked.sent, said: tracked.said, id }) });
       }
     }
     // The PR asked longest ago goes first, so one PR that keeps getting new blockers cannot hold the others back for good.
@@ -212,11 +227,13 @@ export default function contribute(server: PluginServerContext) {
         continue;
       }
       sentTo.add(item.agentId);
+      idle.delete(item.agentId);
       // Upkeep was turned off and on during the send; the new setting starts from nothing sent.
       if (tracked.upkeepSince !== item.since) continue;
-      const again = item.keys.every((key) => tracked.sent.includes(key));
       tracked.sent.push(...item.keys.filter((key) => !tracked.sent.includes(key)));
-      tracked.last = { sha: item.sha, keys: item.keys, at: item.at, tries: again ? (tracked.last?.tries ?? 0) + 1 : 0 };
+      // The message asks about every open item again, so what was reported about them before no longer stands.
+      for (const key of item.keys) delete tracked.said?.[key];
+      tracked.last = { sha: item.sha, at: item.at, id: item.id };
       tracked.sends = sendsFor(tracked, item.sha) + 1;
       tracked.sendsAt = item.sha;
       tracked.lastFixAt = Date.now();
@@ -241,6 +258,10 @@ export default function contribute(server: PluginServerContext) {
     if (everything || !accounts) accounts = await signedIn();
     const statuses = await agentStatuses().catch((error) => { console.error("[session-prs] paseo ls failed", errorText(error)); return null; });
     const live = (agentId: string) => !statuses || statuses.has(agentId);
+    if (statuses) {
+      idle.clear();
+      for (const [agentId, status] of statuses) if (status === "idle") idle.add(agentId);
+    }
     const prRefs = new Map<string, PrRef>();
     const issueRefs = new Map<string, PrRef>();
     const feedback = new Set<string>();
@@ -284,7 +305,7 @@ export default function contribute(server: PluginServerContext) {
     for (let page = 0; page < 20; page++) {
       // Paseo lists the session that last did something first; by creation, a working session does not reorder the panel.
       const { entries, pageInfo } = await paseo.agents.list({ filter: { includeArchived: true }, sort: [{ key: "created_at", direction: "asc" }], page: { limit: 200, ...(cursor ? { cursor } : {}) } });
-      for (const entry of entries) known.add(entry.agent.id);
+      for (const entry of entries) { known.add(entry.agent.id); if (entry.agent.title) titles.set(entry.agent.id, entry.agent.title); }
       live.push(...entries.map((entry) => entry.agent).filter((agent) => !agent.archivedAt && agent.workspaceId));
       if (!pageInfo.hasMore || !pageInfo.nextCursor) { complete = true; break; }
       cursor = pageInfo.nextCursor;
@@ -343,9 +364,10 @@ export default function contribute(server: PluginServerContext) {
     tracked.upkeep = on;
     tracked.loop = on && loop;
     fixErrors.delete(tracked.url);
-    stuck.delete(tracked.url);
+    delete tracked.capped;
     // Turning it on while it is on is the menu's refresh: everything still open is sent again.
-    if (on) { tracked.upkeepSince = Date.now(); tracked.sent = []; tracked.sends = 0; delete tracked.last; }
+    // Turning it on here takes the PR from any other session that had it.
+    if (on) { tracked.upkeepSince = Date.now(); tracked.sent = []; tracked.sends = 0; delete tracked.last; delete tracked.said; singleUpkeep(state, () => true); }
     await save();
     if (on) await within(poll(), left(start));
     return ok;

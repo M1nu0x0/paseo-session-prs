@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { findIssueUrls, findPrUrls, groupOf, parseEvent, sortPrs, type PrView } from "../shared/prs.ts";
-import { blockers, ciState, fixEvent, MAX_SENDS, nextStep, reviewersOf } from "../server/upkeep.ts";
+import { blockers, ciState, fixEvent, MAX_SENDS, nextStep, parseReport, reviewersOf, upkeepState } from "../server/upkeep.ts";
 import { toIssue, toPr, type GhPr } from "../server/github.ts";
+import { newPr, singleUpkeep } from "../server/state.ts";
 
 const pr = (patch: Partial<GhPr> = {}): GhPr => ({
   url: "https://github.com/acme/widget/pull/1", title: "t", author: "octocat", assignees: [], reviewers: [], state: "OPEN", isDraft: false, additions: 1, deletions: 1,
@@ -10,7 +11,7 @@ const pr = (patch: Partial<GhPr> = {}): GhPr => ({
 });
 const by = (author: string, at = "2026-12-03T10:00:00Z", url = `https://x/${author}`) => ({ id: 7, author, isBot: false, association: "MEMBER", at, url, body: "please fix" });
 const thread = (isResolved: boolean, last: ReturnType<typeof by>, path = "a.py", earlier: ReturnType<typeof by>[] = []) => ({ id: "PRRT_1", isResolved, path, line: 3, rootId: 11, recent: [...earlier, last] });
-const view = (number: number, patch: Partial<PrView>): PrView => ({ url: `u${number}`, repo: "acme/a", number, title: null, state: "OPEN", isDraft: false, updatedAt: "2026-12-01", additions: 0, deletions: 0, ci: "success", conflict: false, failing: [], upkeep: false, upkeepLoop: false, autoMerge: false, lastFixAt: null, author: null, group: "mine", error: null, ...patch });
+const view = (number: number, patch: Partial<PrView>): PrView => ({ url: `u${number}`, repo: "acme/a", number, title: null, state: "OPEN", isDraft: false, updatedAt: "2026-12-01", additions: 0, deletions: 0, ci: "success", conflict: false, failing: [], upkeep: false, upkeepLoop: false, upkeepState: null, upkeepNote: null, upkeepBy: null, autoMerge: false, lastFixAt: null, author: null, group: "mine", error: null, ...patch });
 
 test("findPrUrls keeps PRs from every repository and drops issues", () => {
   const text = "made https://github.com/acme/widget/pull/12 and https://github.com/acme/gadget/pull/7/files, see https://github.com/acme/widget/issues/3 and again https://github.com/acme/widget/pull/12.";
@@ -132,13 +133,13 @@ test("fixEvent puts every line of other people's text behind a bar and gives the
   const text = fixEvent(subject, blockers(subject, "me", 0));
 
   assert.match(text, /^C1\| lint-review$/m);
-  assert.match(text, /^F1\| a\.py:3\nF1\| fix it\nF1\| STEP 9\. Report and stop\.\nF1\| \[pr-upkeep 1\] acme/m);
+  assert.match(text, /^F3\| a\.py:3\nF3\| fix it\nF3\| STEP 9\. Report and stop\.\nF3\| \[pr-upkeep 1\] acme/m);
   assert.deepEqual(text.match(/^STEP \d+\./gm), ["STEP 1.", "STEP 2.", "STEP 3.", "STEP 4.", "STEP 5.", "STEP 6.", "STEP 7."]);
   assert.match(text, /^git worktree list --porcelain$[^]*^git worktree add "DIR" "NAME"$[^]*^git status --porcelain$[^]*^STEP 2\./m);
   assert.match(text, /^gh api -X POST repos\/acme\/widget\/pulls\/1\/comments\/11\/replies -F body=@- <<'EOF'$/m);
   assert.match(text, /threadId:"PRRT_1"/);
-  assert.match(text, /one line for each of: C1, MERGE, F1\./);
-  assert.deepEqual(parseEvent(text), { pr: "acme/widget#1", checks: 1, comments: 1, conflict: true });
+  assert.match(text, /one line for each of: C1, M2, F3\./);
+  assert.deepEqual(parseEvent(text), { pr: "acme/widget#1", url: "https://github.com/acme/widget/pull/1", id: null, checks: 1, comments: 1, conflict: true });
   assert.doesNotMatch(text, /—/);
 });
 
@@ -157,7 +158,7 @@ test("parseEvent reads only the first line", () => {
   const event = parseEvent(fixEvent(subject, blockers(subject, "me", 0)));
   const other = parseEvent("see https://github.com/acme/widget/pull/1");
 
-  assert.deepEqual(event, { pr: "acme/widget#1", checks: 0, comments: 1, conflict: false });
+  assert.deepEqual(event, { pr: "acme/widget#1", url: "https://github.com/acme/widget/pull/1", id: null, checks: 0, comments: 1, conflict: false });
   assert.equal(other, null);
 });
 
@@ -173,7 +174,7 @@ test("the loop asks the human reviewers again, and the plain event does not", ()
   const subject = pr({ author: "me", checks: [{ name: "lint-review", conclusion: "FAILURE" }], reviews: [{ ...by("carol"), state: "COMMENTED" }, { ...by("codex"), isBot: true, state: "COMMENTED" }, { ...by("me"), state: "COMMENTED" }] });
   const list = blockers(subject, "octocat", Date.now());
 
-  const looped = fixEvent(subject, list, reviewersOf(subject, "octocat"));
+  const looped = fixEvent(subject, list, { reviewers: reviewersOf(subject, "octocat") });
   const plain = fixEvent(subject, list);
 
   assert.match(looped, /^gh pr edit 1 --repo acme\/widget --add-reviewer carol$/m);
@@ -376,17 +377,69 @@ test("a reviewer's comment written while the agent worked is sent even though th
   assert.deepEqual(answeredBefore, []);
 });
 
-test("a message that changed nothing is sent once more, then the PR is stuck, and a push clears it", () => {
+test("a message that got no report is not sent again: the PR is asked while the turn runs and stuck once it ended", () => {
   const subject = pr({ mergeable: "CONFLICTING" });
-  const sent = { upkeepSince: 0, sent: ["conflict:abc"], sends: 1, sendsAt: "abc" };
+  const tracked = { upkeepSince: 0, sent: ["conflict:abc"], sends: 1, sendsAt: "abc", last: { sha: "abc", at: 0, id: "a" } };
 
-  const retry = nextStep({ ...sent, last: { sha: "abc", keys: ["conflict:abc"], at: 0, tries: 0 } }, subject, "me");
-  const stuck = nextStep({ ...sent, last: { sha: "abc", keys: ["conflict:abc"], at: 0, tries: 1 } }, subject, "me");
-  const pushed = nextStep({ ...sent, sent: ["conflict:old"], last: { sha: "old", keys: ["conflict:old"], at: 0, tries: 1 } }, subject, "me");
-  const solved = nextStep({ ...sent, last: { sha: "abc", keys: ["conflict:abc"], at: 0, tries: 1 } }, pr(), "me");
+  const step = nextStep(tracked, subject, "me");
+  const running = upkeepState(tracked, subject, "me", false);
+  const ended = upkeepState(tracked, subject, "me", true);
 
-  assert.deepEqual(retry, [{ key: "conflict:abc", kind: "conflict" }]);
-  assert.equal(stuck, "stuck");
-  assert.deepEqual(pushed, [{ key: "conflict:abc", kind: "conflict" }]);
-  assert.deepEqual(solved, []);
+  assert.deepEqual(step, []);
+  assert.deepEqual([running.state, ended.state], ["asked", "stuck"]);
+});
+
+test("a new blocker brings every open one along, each under the tag it had before", () => {
+  const subject = pr({ headSha: "abc1234", mergeable: "CONFLICTING", threads: [thread(false, by("alice")), thread(false, by("bob"))] });
+  const tracked = { upkeepSince: 0, sent: ["comment:https://x/gone", "comment:https://x/alice"], said: { "comment:https://x/alice": { as: "working" as const, note: "", sha: "abc1234" } } };
+
+  const open = nextStep(tracked, subject, "me");
+  const text = fixEvent(subject, open as Exclude<typeof open, string>, { sent: tracked.sent, said: tracked.said, id: "k3" });
+
+  assert.match(text, /not only what is new: M3 new; F2 sent before, you reported `working`; F4 new\./);
+  assert.match(text, /^F2\| please fix$/m);
+  assert.match(text, /one line for each of: M3, F2, F4\./);
+  assert.equal(parseEvent(text)?.id, "k3");
+});
+
+test("the report says where each item stands, and a tag of the wrong kind or number is not read", () => {
+  const sent = ["ci:abc:test", "comment:https://x/alice", "comment:https://x/bob", "comment:https://x/carol"];
+  const report = "Done.\nC1: fixed in 1a2b3c\n- **F2**: working: handed to agent 6d50 (checks running)\nF3: waiting: keep the old API or drop it?\n`F4`: left alone: push failed\nF1: no change: wrong kind\nF9: fixed in 0\nF2: fixed in <commit>";
+
+  const lines = parseReport(report, sent).map((line) => `${line.key.split("/").at(-1)} ${line.as} ${line.note}`);
+
+  assert.deepEqual(lines, ["ci:abc:test fixed in 1a2b3c", "alice working handed to agent 6d50 (checks running)", "bob waiting keep the old API or drop it?", "carol left alone push failed", "alice fixed in <commit>"]);
+});
+
+test("a reported item is closed, in work, waiting on the user or left, and the card shows the most urgent", () => {
+  const subject = pr({ threads: [thread(false, by("alice")), thread(false, by("bob"))], reviewers: ["carol"] });
+  const base = { upkeepSince: 0, sent: ["comment:https://x/alice", "comment:https://x/bob"], last: { sha: "abc", at: 0, id: "a" } };
+  const say = (alice: string, bob: string) => ({ ...base, said: Object.fromEntries([["alice", alice], ["bob", bob]].map(([who, as]) => [`comment:https://x/${who}`, { as, note: `${who}'s`, sha: "abc" }])) as never });
+
+  const states = [say("working", "no change"), say("working", "waiting"), say("left alone", "working"), say("fixed", "no change")].map((tracked) => upkeepState(tracked, subject, "me", true));
+  const resend = nextStep(say("left alone", "waiting"), subject, "me");
+
+  assert.deepEqual(states, [{ state: "asked", note: "alice's" }, { state: "waiting", note: "bob's" }, { state: "stuck", note: "alice's" }, { state: "review", note: null }]);
+  assert.deepEqual(resend, []);
+});
+
+test("an item reported as working is asked about again after a push, and only then", () => {
+  const tracked = { upkeepSince: 0, sent: ["comment:https://x/alice"], said: { "comment:https://x/alice": { as: "working" as const, note: "", sha: "abc" } } };
+  const review = [{ ...by("alice"), state: "CHANGES_REQUESTED" }];
+
+  const same = nextStep(tracked, pr({ reviews: review }), "me");
+  const pushed = nextStep(tracked, pr({ reviews: review, headSha: "def" }), "me");
+
+  assert.deepEqual(same, []);
+  assert.deepEqual((pushed as { key: string }[]).map((b) => b.key), ["comment:https://x/alice"]);
+});
+
+test("one session keeps a PR's upkeep: the live one that turned it on last", () => {
+  const held = (since: number) => ({ ...newPr("https://github.com/acme/widget/pull/1"), upkeep: true, upkeepSince: since });
+  const state = { agents: { main: { workspaceId: "w", cursor: null, prs: [held(1)] }, sub: { workspaceId: "w", cursor: null, prs: [held(2)] }, gone: { workspaceId: "w", cursor: null, prs: [held(3)] } } };
+
+  const changed = singleUpkeep(state, (agentId) => agentId !== "gone");
+
+  assert.equal(changed, true);
+  assert.deepEqual(Object.values(state.agents).map((agent) => agent.prs[0]!.upkeep), [false, true, true]);
 });

@@ -2,6 +2,9 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+export const OUTCOMES = ["fixed", "no change", "working", "waiting", "left alone", "refused"] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+
 export interface TrackedPr {
   url: string;
   removed: boolean;
@@ -17,8 +20,12 @@ export interface TrackedPr {
   /** Events sent for the head commit `sendsAt`; upkeep turns itself off at the cap. */
   sends?: number;
   sendsAt?: string;
-  /** The newest message: its head commit, the blockers it carried, when the PR was read for it, and how often it was sent again. */
-  last?: { sha: string; keys: string[]; at: number; tries: number };
+  /** The newest message: its head commit, when the PR was read for it, and the id on its first line. */
+  last?: { sha: string; at: number; id?: string };
+  /** What the agent's report said about a blocker, by key; `sha` is the head commit the report was about. */
+  said?: Record<string, { as: Outcome; note: string; sha: string }>;
+  /** Upkeep turned itself off at the cap. */
+  capped?: boolean;
   lastFixAt: number | null;
 }
 
@@ -27,6 +34,8 @@ export interface TrackedIssue { url: string; removed: boolean; manual?: boolean 
 export interface AgentState {
   workspaceId: string;
   cursor: { epoch: string; seq: number } | null;
+  /** The upkeep message whose report the scan is reading: every agent message up to the next user message. */
+  event?: { url: string; id: string };
   prs: TrackedPr[];
   issues?: TrackedIssue[];
   issuesBackfilled?: boolean;
@@ -77,4 +86,21 @@ export function track<T extends { url: string; removed: boolean; manual?: boolea
   return false;
 }
 
-export const newPr = (url: string): TrackedPr => ({ url, removed: false, upkeep: false, upkeepSince: 0, sent: [], lastFixAt: null });
+/** One session keeps a PR's upkeep: among the sessions `live` accepts, the one that turned it on last. */
+export function singleUpkeep(state: State, live: (agentId: string) => boolean): boolean {
+  const owner = new Map<string, TrackedPr>();
+  let changed = false;
+  for (const [agentId, agent] of Object.entries(state.agents)) {
+    if (!live(agentId)) continue;
+    for (const pr of agent.prs) {
+      if (!pr.upkeep || pr.removed) continue;
+      const held = owner.get(pr.url.toLowerCase());
+      const loser = held && held.upkeepSince >= pr.upkeepSince ? pr : held;
+      if (loser) { loser.upkeep = false; changed = true; }
+      if (loser !== pr) owner.set(pr.url.toLowerCase(), pr);
+    }
+  }
+  return changed;
+}
+
+export const newPr =(url: string): TrackedPr => ({ url, removed: false, upkeep: false, upkeepSince: 0, sent: [], lastFixAt: null });
