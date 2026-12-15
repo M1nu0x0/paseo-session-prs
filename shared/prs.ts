@@ -87,15 +87,16 @@ export const parseIssueUrl = (text: string) => single(findIssueUrls(text.trim())
 
 /** How every upkeep message starts. Nothing written by other people is ever on that first line. */
 export const EVENT_MARK = "[pr-upkeep 1] ";
-const EVENT_LINE = /^\[pr-upkeep 1\] ([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8}) @[0-9a-f]{7,40} checks=(\d{1,3}) conflict=(yes|no) feedback=(\d{1,3}) loop=(?:on|off)(?: id=([a-z0-9]{1,12}))?\n/;
+const EVENT_LINE = /^\[pr-upkeep 1\] ([A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8}) @[0-9a-f]{7,40} checks=(\d{1,3}) conflict=(yes|no) feedback=(\d{1,3}) loop=(?:on|off)(?: id=([a-z0-9]{1,12}))?(?: threads=(\d{1,3}) approvals=(\d{1,3}))?\n/;
 
 /** `id` tells one message for a PR from the next; messages from before reports were read have none. */
-export interface UpkeepEvent { pr: string; url: string; id: string | null; checks: number; comments: number; conflict: boolean }
+/** `threads` (unresolved review threads) and `approvals` (on the newest commit) describe the whole PR; older messages have neither. */
+export interface UpkeepEvent { pr: string; url: string; id: string | null; checks: number; comments: number; conflict: boolean; threads?: number; approvals?: number }
 
 /** What the first line of an upkeep message says, or null for any other message. */
 export function parseEvent(raw: string): UpkeepEvent | null {
   const line = EVENT_LINE.exec(raw.trimStart());
-  return line && { pr: `${line[1]}#${line[2]}`, url: `https://github.com/${line[1]}/pull/${line[2]}`, id: line[6] ?? null, checks: Number(line[3]), comments: Number(line[5]), conflict: line[4] === "yes" };
+  return line && { pr: `${line[1]}#${line[2]}`, url: `https://github.com/${line[1]}/pull/${line[2]}`, id: line[6] ?? null, checks: Number(line[3]), comments: Number(line[5]), conflict: line[4] === "yes", ...(line[7] ? { threads: Number(line[7]), approvals: Number(line[8]) } : {}) };
 }
 
 export type Group = PrView["group"];

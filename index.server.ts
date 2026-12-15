@@ -171,9 +171,13 @@ export default function contribute(server: PluginServerContext) {
     });
   }
 
+  /** Each session's model: `paseo ls` gives `provider` as "claude/claude-opus-5-5". */
+  const models = new Map<string, string>();
   async function agentStatuses(): Promise<Map<string, string>> {
     const { stdout } = await paseoCli(["ls", "--json"]);
-    return new Map((JSON.parse(stdout) as { id: string; status: string }[]).map((agent) => [agent.id, agent.status]));
+    const agents = JSON.parse(stdout) as { id: string; status: string; provider?: string }[];
+    for (const agent of agents) models.set(agent.id, agent.provider?.split("/").at(-1) ?? "");
+    return new Map(agents.map((agent) => [agent.id, agent.status]));
   }
 
   async function send(agentId: string, prompt: string) {
@@ -208,7 +212,7 @@ export default function contribute(server: PluginServerContext) {
         if (!open.length) continue;
         const at = readAt.get(tracked.url) ?? Date.now();
         const id = at.toString(36);
-        due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, at, id, asked: tracked.lastFixAt ?? 0, keys: open.map((b) => b.key), prompt: fixEvent(pr, open, { reviewers: tracked.loop ? reviewersOf(pr, viewer) : null, sent: tracked.sent, said: tracked.said, id }) });
+        due.push({ agentId, url: tracked.url, since: tracked.upkeepSince, sha: pr.headSha, at, id, asked: tracked.lastFixAt ?? 0, keys: open.map((b) => b.key), prompt: fixEvent(pr, open, { reviewers: tracked.loop ? reviewersOf(pr, viewer) : null, sent: tracked.sent, said: tracked.said, id, model: models.get(agentId) }) });
       }
     }
     // The PR asked longest ago goes first, so one PR that keeps getting new blockers cannot hold the others back for good.

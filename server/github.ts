@@ -6,7 +6,8 @@ import type { IssueView, PrRef } from "../shared/prs";
 export interface GhComment { id: number; author: string; isBot: boolean; association: string; at: string; url: string; body: string }
 /** `rootId` is the thread's first comment, the one replies attach to; `recent` are its newest, oldest first. */
 export interface GhThread { id: string; isResolved: boolean; resolvedBy?: string; path: string; line: number | null; rootId: number; recent: GhComment[] }
-export interface GhReview extends GhComment { state: string }
+/** `sha` is the commit the review was written on. */
+export interface GhReview extends GhComment { state: string; sha?: string }
 /** `name` is `workflow / job` for an Actions run, so same-named jobs of two workflows stay apart. */
 export interface GhCheck { name: string; conclusion: string; suite?: number; id?: number }
 
@@ -48,7 +49,7 @@ const PR_FIELDS = `url title ${AUTHOR} assignees(first: 10) { nodes { login } } 
     ... on CheckRun { databaseId name conclusion status checkSuite { databaseId workflowRun { workflow { name } } } } ... on StatusContext { context state } } } } } } }`;
 /** Only PRs with upkeep on pay for these: they are what makes the query expensive. */
 const FEEDBACK_FIELDS = `reviewThreads(last: 50) { nodes { id isResolved resolvedBy { login } path line first: comments(first: 1) { nodes { databaseId } } comments(last: 10) { nodes { databaseId ${AUTHOR} authorAssociation createdAt url body } } } }
-  reviews(last: 20) { nodes { databaseId ${AUTHOR} authorAssociation state submittedAt url body } }
+  reviews(last: 20) { nodes { databaseId ${AUTHOR} authorAssociation state submittedAt url body commit { oid } } }
   comments(last: 20) { nodes { databaseId ${AUTHOR} authorAssociation createdAt url body } }`;
 const LINKED_PR = "number url title state isDraft repository { nameWithOwner }";
 /** PRs that close the issue, then PRs that only mention it. */
@@ -158,7 +159,7 @@ export function toPr(node: any): GhPr {
     checks: contexts.map(check),
     checksTruncated: (rollup?.contexts?.totalCount ?? 0) > contexts.length,
     threads: (node.reviewThreads?.nodes ?? []).map((t: any) => ({ id: t.id ?? "", isResolved: !!t.isResolved, resolvedBy: t.resolvedBy?.login ?? "", path: t.path ?? "", line: t.line ?? null, rootId: t.first?.nodes?.[0]?.databaseId ?? 0, recent: (t.comments?.nodes ?? []).map(comment) })),
-    reviews: (node.reviews?.nodes ?? []).map((r: any) => ({ ...comment(r), state: r.state })),
+    reviews: (node.reviews?.nodes ?? []).map((r: any) => ({ ...comment(r), state: r.state, sha: r.commit?.oid ?? "" })),
     comments: (node.comments?.nodes ?? []).map(comment),
     feedback: Array.isArray(node.reviewThreads?.nodes),
   };

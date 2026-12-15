@@ -430,6 +430,7 @@ export default function contribute(client: PluginClientContext) {
       event.checks && t("cardChecks", { n: event.checks }),
       event.conflict && "conflict",
       event.comments && t("cardComments", { n: event.comments }),
+      event.threads !== undefined && t("cardStatus", { threads: event.threads, approvals: event.approvals ?? 0 }),
     ].filter(Boolean).join(" · ");
     return (
       <View style={{ borderColor: c.border, borderWidth: 1, borderRadius: 8, backgroundColor: c.surface1, marginVertical: 4 }}>
